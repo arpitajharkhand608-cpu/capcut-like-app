@@ -2462,12 +2462,12 @@ if (lanesWrap) {
       else jumpToCard('card-captions');
       return;
     }
-    // 3) Whole lane is a tap target for desktop users
+    // 3) Whole lane is a tap target for all users
     const laneA = e.target.closest('.lane-audio');
     if (laneA) { jumpToCard('card-audio'); return; }
     const laneT = e.target.closest('.lane-text');
     if (laneT) { jumpToCard(state.captions.length ? 'card-captions' : 'card-watermark'); }
-  }, true);
+  }, false);
 }
 
 /* ═════════════════════════════════════════════
