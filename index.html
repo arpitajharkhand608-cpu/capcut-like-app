@@ -167,7 +167,12 @@
 
         <div class="auto-enh" role="note" aria-label="Automatic audio enhancement is active">
           <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
-          <span><strong>Auto Enhance is ON</strong><small>HighPass 80 Hz kills hiss &amp; rumble · Compressor (−18 dB · 10:1) normalizes loudness &amp; sharpens speech — zero knobs, always applied.</small></span>
+          <span>
+            <strong>Auto Enhance <span id="autoEnhStatus">ON</span></strong>
+            <small id="enhanceNote">HighPass 80 Hz · Compressor −18 dB · 10:1</small>
+          </span>
+          <button id="toggleEnhanceBtn" class="chip-btn tiny" title="Toggle audio enhancement on/off">Enhance</button>
+          <button id="toggleNoiseBtn" class="chip-btn tiny" title="Toggle noise removal on/off">Noise</button>
         </div>
       </section>
 

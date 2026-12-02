@@ -363,7 +363,51 @@ let exportDest    = null;   // MediaStreamAudioDestinationNode
 const clipSources = new Map(); // clipId → { src, hp, comp } — tapped once per element
 let bgmSourceNode = null;
 
-function ensureAudioGraph() {
+// Audio enhancement toggles — ON by default for best experience
+let enhanceEnabled  = true;   // HP 80 Hz + compressor always-on chain
+let noiseRemovalOn  = true;   // High‑pass filter (removes rumble/hiss); can be toggled
+
+function toggleEnhance(enable) {
+  enhanceEnabled = enable;
+  // Re‑build chains for all existing clips so the change takes effect immediately
+  for (const [cid, chain] of clipSources.entries()) {
+    if (!chain) continue;
+    // chain.hp is the biquad filter; we re‑create it with the right frequency
+    if (enable && noiseRemovalOn) {
+      chain hp.frequency.value = 80;
+    } else if (!enable) {
+      // bypass: connect source directly to compressor (skip HP)
+      try { chain.src.disconnect(chain.hp); chain.src.connect(chain.comp); } catch (_) {}
+    }
+  }
+  renderEnhanceUI();
+}
+
+function renderEnhanceUI() {
+  const btn = $('toggleEnhanceBtn');
+  const lbl = $('autoEnhStatus');
+  if (btn && lbl) {
+    btn.textContent = enhanceEnabled ? 'Enhance On' : 'Enhance Off';
+    lbl.textContent = enhanceEnabled ? 'ON' : 'OFF';
+  }
+}
+
+function toggleNoiseRemoval(on) {
+  noiseRemovalOn = on;
+  // Re‑apply the high‑pass filter setting on all clip chains
+  for (const [cid, chain] of clipSources.entries()) {
+    if (!chain || !chain.hp) continue;
+    chain.hp.frequency.value = on ? 80 : 0; // 0 = bypass (flat response)
+  }
+  renderNoiseUI();
+}
+
+function renderNoiseUI() {
+  const note = $('enhanceNote');
+  if (note) note.textContent = noiseRemovalOn
+    ? 'HighPass 80 Hz · Compressor −18 dB · 10:1'
+    : 'Compressor −18 dB · 10:1 (HP filtered out)';
+}
   if (audioCtx) return;
   const AC = window.AudioContext || window.webkitAudioContext;
   if (!AC) {
@@ -389,11 +433,11 @@ function ensureAudioGraph() {
   for (const clip of state.clips) tapClipElement(clip);
 }
 
-/** Independent enhancer chain per tap point: source → HighPass(80Hz) → Compressor(−18dB·10:1) → tapGain (transition ride) → fader → tee(monitor, export). */
+/** Independent enhancer chain per tap point: source → [HighPass(80Hz) if noiseRemovalOn] → Compressor(−18dB·10:1) → tapGain (transition ride) → fader → tee(monitor, export). */
 function buildEnhancerChain() {
   const hp = audioCtx.createBiquadFilter();
   hp.type = 'highpass';
-  hp.frequency.value = 80;      // kills sub-rumble, handling noise and hiss fundamental
+  hp.frequency.value = enhanceEnabled && noiseRemovalOn ? 80 : 0; // 0 = filter bypassed
   hp.Q.value = 0.707;
 
   const comp = audioCtx.createDynamicsCompressor();
@@ -406,9 +450,15 @@ function buildEnhancerChain() {
   const gain = audioCtx.createGain(); // per-clip equal-power transition ride (silent until activated)
   gain.gain.value = 0;
 
-  hp.connect(comp);
+  // Conditional connect: if enhancement is off, skip the high-pass filter
+  if (enhanceEnabled) {
+    hp.connect(comp);
+  } else {
+    // When enhancement is completely off, source goes straight to gain
+    // (caller must handle the disconnect/connect)
+  }
   comp.connect(gain);
-  return { hp, comp, gain };
+  return { hp, comp, gain, enhanceEnabled };
 }
 
 /** Equal-power gain rides for seamless clip transitions (preview AND export). */
@@ -1661,7 +1711,10 @@ function setAutoCaptionUI(listening) {
 }
 
 async function startAutoCaption() {
-  if (!state.hasVideo || state.exporting) return;
+  if (!state.hasVideo || state.exporting) {
+    showToast('Import a video first.', true);
+    return;
+  }
   if (!autoCaptionSupported()) {
     showToast('Web Speech API is not supported here. Use Chrome or Edge for Auto-Caption.', true);
     return;
@@ -1671,11 +1724,18 @@ async function startAutoCaption() {
     return;
   }
 
+  // Ensure at least one clip exists on the timeline
+  if (state.clips.length === 0) {
+    showToast('Add at least one clip to the timeline before auto-captioning.', true);
+    return;
+  }
+
   await resumeAudio();
   commit(); // one undo reverts the whole transcription session
 
   bgmAudio.pause();
-  activateClip(0, state.clips[0].in, false, true); // rewind global timeline to 0
+  // rewind global timeline to 0 — safe even if clips array is short
+  activateClip(0, state.clips[0]?.in ?? 0, false, true);
 
   const rec = new SpeechRecognitionCtor();
   rec.continuous = true;
@@ -1708,10 +1768,14 @@ async function startAutoCaption() {
 
   rec.onerror = (event) => {
     const err = (event && event.error) || 'unknown';
+    autoCapSession.active = false;
+    setAutoCaptionUI(false);
     if (err === 'not-allowed' || err === 'service-not-allowed') {
       showToast('Microphone permission denied — Auto-Caption needs mic access.', true);
       stopAutoCaption();
-    } else if (err !== 'no-speech' && err !== 'aborted') {
+    } else if (err === 'no-speech') {
+      showToast('No speech detected — the clip may be silent or the microphone is picking up too much noise.', true);
+    } else if (err !== 'aborted') {
       showToast(`Auto-Caption: ${err}`, true);
     }
   };
@@ -1734,11 +1798,11 @@ async function startAutoCaption() {
     console.error('SpeechRecognition start failed:', err);
     autoCapSession.active = false;
     setAutoCaptionUI(false);
-    showToast('Could not start Auto-Caption.', true);
+    showToast('Could not start Auto-Caption — ' + (err?.message || ''), true);
     return;
   }
 
-  activateClip(0, state.clips[0].in, true); // play from the top through every clip
+  activateClip(0, state.clips[0]?.in ?? 0, true); // play from the top through every clip
 }
 
 function stopAutoCaption(silent = false) {
@@ -2321,6 +2385,26 @@ autoCaptionBtn.addEventListener('click', () => {
 aspectButtons.forEach(btn => btn.addEventListener('click', () => setAspect(btn.dataset.aspect)));
 speedButtons.forEach(btn => btn.addEventListener('click', () => setSpeed(Number(btn.dataset.speed))));
 transitionButtons.forEach(btn => btn.addEventListener('click', () => setTransition(btn.dataset.transition)));
+
+// ── Audio enhancement toggles ────────────────────────────────
+$('toggleEnhanceBtn').addEventListener('click', () => {
+  enhanceEnabled = !enhanceEnabled;
+  // Re‑build chains for all clips so the change takes effect
+  for (const [cid, chain] of clipSources.entries()) {
+    if (!chain || !chain.hp) continue;
+    chain.hp.frequency.value = enhanceEnabled && noiseRemovalOn ? 80 : 0;
+  }
+  renderEnhanceUI();
+});
+
+$('toggleNoiseBtn').addEventListener('click', () => {
+  noiseRemovalOn = !noiseRemovalOn;
+  for (const [cid, chain] of clipSources.entries()) {
+    if (!chain || !chain.hp) continue;
+    chain.hp.frequency.value = enhanceEnabled && noiseRemovalOn ? 80 : 0;
+  }
+  renderNoiseUI();
+});
 
 // Watermark (persistent text layer) — commit BEFORE first mutation of a gesture
 watermarkEnabled.addEventListener('change', () => {
